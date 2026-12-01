@@ -29,6 +29,7 @@ from google import genai
 from google.genai import types
 
 from src.config.settings import settings
+from src.infrastructure import gemini_alerts
 from src.infrastructure.logger import get_logger
 
 logger = get_logger(__name__)
@@ -135,11 +136,13 @@ def run(model: str, call: Callable[[str], T], api_key: Optional[str] = None) -> 
                     until, reason = now + KEY_RETRY, f"key refused (HTTP {getattr(err, 'code', None) or '?'})"
                 with _lock:
                     _skips[(fp, model if scope == MODEL_OUT else None)] = (until, reason)
+                gemini_alerts.report_refusal(label, key, model, err, scope)
                 logger.warning(
                     f"Gemini ladder: the {label} key is out for {model} ({reason}); "
                     f"skipping it until {until:%Y-%m-%d %H:%M} UTC"
                 )
             else:
+                gemini_alerts.report_success(key, model)
                 if i:
                     logger.info(f"Gemini ladder: {model} answered on the {label} key")
                 return result

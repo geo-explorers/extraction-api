@@ -32,6 +32,7 @@ from src.decisions.base import (
     YesNo,
     YesNoAnswer,
 )
+from src.infrastructure import gemini_alerts
 from src.infrastructure.logger import get_logger
 
 logger = get_logger(__name__)
@@ -155,6 +156,7 @@ class PerplexityDecisionModel:
         key = api_key or settings.perplexity_api_key
         if not key:
             raise ValueError("PERPLEXITY_API_KEY is required for the perplexity decision model")
+        self._api_key = key
         self._headers = {"Authorization": f"Bearer {key}"}
 
     async def decide(
@@ -212,7 +214,14 @@ class PerplexityDecisionModel:
                     raise DecisionError("Perplexity decisions returned a 200 that is not JSON") from e
                 if not isinstance(payload, dict):
                     raise DecisionError("Perplexity decisions returned a 200 that is not a JSON object")
+                gemini_alerts.report_success(self._api_key, "decisions", provider="perplexity")
                 return payload
+
+            hit = gemini_alerts.perplexity_alert_kind(status, _error_message(response))
+            if hit is not None:
+                gemini_alerts.report_refusal(
+                    "primary", self._api_key, "decisions", None, provider="perplexity", hit=hit, status=status
+                )
 
             if status == 429:
                 rate_limited += 1

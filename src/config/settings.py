@@ -102,6 +102,11 @@ class Settings(BaseSettings):
         default=None,
         description="Second Gemini API key, from another Google project, used when GEMINI_API_KEY is out (unset = no fallback)"
     )
+    # Billing/quota alerts (src/infrastructure/gemini_alerts.py).
+    infra_alerts_slack_webhook_url: str | None = Field(
+        default=None,
+        description="Slack incoming-webhook URL for #infra-alerts; Gemini billing/quota refusals post here (unset = no alerts)"
+    )
     perplexity_api_key: str | None = Field(
         default=None,
         description="Perplexity API key (Decisions API, used by the perplexity decision model)"
