@@ -1,4 +1,4 @@
-"""Slack alerts for Gemini keys refused over billing or quota.
+"""Slack alerts for provider keys (Gemini, Perplexity) refused over billing or quota.
 
 Without this, a refused key fails claim extraction for hours unnoticed
 (20 Oct, 12 Nov, 25 Nov). The ladder (gemini_ladder.py) calls
@@ -14,6 +14,9 @@ Without this, a refused key fails claim extraction for hours unnoticed
 - Recovery: one message when a key that was alerting answers again. A
   per-day quota entry clears when that model answers on the key; any other
   entry clears when any model answers on the key.
+- Perplexity (decisions/perplexity.py) uses the same machinery with
+  provider="perplexity": 401/402/429 alert only when the body names quota,
+  credits, billing or a balance, so an invalid-key 401 does not.
 - Delivery: INFRA_ALERTS_SLACK_WEBHOOK_URL, posted from a daemon thread with a
   short timeout. Nothing here raises into or waits on the extraction path.
   With the variable unset, one warning is logged and nothing is sent.
@@ -44,6 +47,7 @@ _lock = threading.Lock()
 
 @dataclass
 class _Alert:
+    provider: str
     label: str
     suffix: str
     scope_model: Optional[str]  # set for per-day quota entries, which are per model
@@ -51,8 +55,8 @@ class _Alert:
     last_sent: datetime
 
 
-# (key suffix, reason kind) -> alert state. The suffix is the key's last 6 chars.
-_active: Dict[Tuple[str, str], _Alert] = {}
+# (provider, key suffix, reason kind) -> alert state. The suffix is the key's last 6 chars.
+_active: Dict[Tuple[str, str, str], _Alert] = {}
 _warned_unset = False
 
 
@@ -73,6 +77,15 @@ def alert_kind(err: Exception, scope: Optional[str] = None) -> Optional[Tuple[st
             return "per-day-quota", text
         if any(w in low for w in _BILLING_WORDS):
             return "http-429-spend", text
+    return None
+
+
+def perplexity_alert_kind(status: int, body: str) -> Optional[Tuple[str, str]]:
+    """(reason kind, reason text) for a Perplexity billing/quota refusal, else None."""
+    text = " ".join(str(body).split())
+    low = text.lower()
+    if status in (401, 402, 429) and any(w in low for w in _BILLING_WORDS + ("quota",)):
+        return f"http-{status}-billing", text
     return None
 
 
@@ -103,30 +116,44 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def report_refusal(label: str, key: str, model: str, err: Exception, scope: Optional[str] = None) -> None:
-    """Alert on a billing/quota refusal, deduped per key and reason. Never raises."""
+def report_refusal(
+    label: str,
+    key: str,
+    model: str,
+    err: Optional[Exception],
+    scope: Optional[str] = None,
+    provider: str = "gemini",
+    hit: Optional[Tuple[str, str]] = None,
+    status: Optional[int] = None,
+) -> None:
+    """Alert on a billing/quota refusal, deduped per provider, key and reason. Never raises.
+
+    Gemini callers pass the error; the Perplexity path passes its own `hit`
+    (from perplexity_alert_kind) and HTTP `status`.
+    """
     try:
-        hit = alert_kind(err, scope)
+        if hit is None:
+            hit = alert_kind(err, scope)
         if hit is None:
             return
         kind, text = hit
         suffix = key[-6:]
         now = _now()
-        status = getattr(err, "code", None) or "?"
+        status = status or getattr(err, "code", None) or "?"
         with _lock:
             # A per-day quota is per model, so the model is part of its reason.
-            dedupe = (suffix, f"{kind}:{model}" if kind == "per-day-quota" else kind)
+            dedupe = (provider, suffix, f"{kind}:{model}" if kind == "per-day-quota" else kind)
             alert = _active.get(dedupe)
             if alert is not None and now - alert.last_sent < ALERT_INTERVAL:
                 return
             if alert is None:
                 alert = _active[dedupe] = _Alert(
-                    label, suffix, model if kind == "per-day-quota" else None, now, now
+                    provider, label, suffix, model if kind == "per-day-quota" else None, now, now
                 )
-                lead = "Gemini key refused"
+                lead = f"{provider.capitalize()} key refused"
             else:
                 alert.last_sent = now
-                lead = "Gemini key still refused"
+                lead = f"{provider.capitalize()} key still refused"
         _send(
             f"{OWNER_MENTION} {lead} (billing/quota): the {label} key (...{suffix})\n"
             f"Model: {model}\nHTTP status: {status}\nReason: {_redact(text, key)}\n"
@@ -137,7 +164,7 @@ def report_refusal(label: str, key: str, model: str, err: Exception, scope: Opti
         logger.warning(f"Gemini alert: report_refusal failed: {type(exc).__name__}")
 
 
-def report_success(key: str, model: str) -> None:
+def report_success(key: str, model: str, provider: str = "gemini") -> None:
     """Send one recovery message for each alerting entry this success clears. Never raises."""
     if not _active:
         return
@@ -146,12 +173,12 @@ def report_success(key: str, model: str) -> None:
         with _lock:
             cleared = [
                 k for k, a in _active.items()
-                if a.suffix == suffix and (a.scope_model is None or a.scope_model == model)
+                if a.provider == provider and a.suffix == suffix and (a.scope_model is None or a.scope_model == model)
             ]
             alerts = [_active.pop(k) for k in cleared]
         for a in alerts:
             _send(
-                f"Gemini key recovered: the {a.label} key (...{a.suffix}) answered {model} again "
+                f"{a.provider.capitalize()} key recovered: the {a.label} key (...{a.suffix}) answered {model} again "
                 f"(first refused {a.first_seen:%Y-%m-%d %H:%M} UTC)."
             )
     except Exception as exc:
