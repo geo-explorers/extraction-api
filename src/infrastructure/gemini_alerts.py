@@ -158,7 +158,8 @@ def report_refusal(
             f"{OWNER_MENTION} {lead} (billing/quota): the {label} key (...{suffix})\n"
             f"Model: {model}\nHTTP status: {status}\nReason: {_redact(text, key)}\n"
             f"First seen: {alert.first_seen:%Y-%m-%d %H:%M} UTC\n"
-            "Claim extraction is failing until this is fixed."
+            + ("Highlight scoring (and so moment reels) is failing until this is fixed."
+               if provider == "perplexity" else "Claim extraction is failing until this is fixed.")
         )
     except Exception as exc:
         logger.warning(f"Gemini alert: report_refusal failed: {type(exc).__name__}")
